@@ -21,16 +21,29 @@ Data-rich metric tiles with live sparklines for Home Assistant, part of the **Gl
 - Sections view ready (`getGridOptions`), phone width (360 px) to 4-column desktop, `prefers-reduced-motion` respected.
 - No dependencies, no build step: a single JavaScript file.
 
+<!-- ha-marketplace:exclude-start -->
 ## Install
 
-### HACS (custom repository)
+### Marketplace (custom repository)
 
-1. HACS → three-dot menu → **Custom repositories**.
-2. Add this repository's URL, category **Dashboard**.
-3. Install **Glasshouse Stat Card**, then reload the browser.
+Requires Home Assistant 2026.11 or later and an administrator account.
 
-HACS adds the resource for you. Without HACS: copy `glasshouse-stat-card.js` to `config/www/`, then add
-`/local/glasshouse-stat-card.js` as a **JavaScript module** under Settings → Dashboards → Resources.
+1. [Open Glasshouse Stat Card in your Home Assistant Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=petergCA&repository=glasshouse-stat-card&category=plugin).
+2. If prompted, connect GitHub and add the repository.
+3. Select **Install**, then reload your browser.
+
+Alternatively, open **Marketplace** > **Add from link**, enter `https://github.com/petergCA/glasshouse-stat-card`, and select **Dashboard** if asked for the type.
+
+Marketplace adds the resource for you when resources are managed in the UI.
+If you manage resources in YAML, use the resource URL shown in the install dialog.
+
+### Manual installation
+
+1. Copy `glasshouse-stat-card.js` to `config/www/`.
+2. Under **Settings** > **Dashboards** > **Resources**, add `/local/glasshouse-stat-card.js` as a **JavaScript module**.
+3. Reload your browser.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
