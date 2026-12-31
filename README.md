@@ -96,6 +96,21 @@ A single stat can also be written without the list: `entity:` plus any stat opti
 Non-numeric entities (no unit, state not a number) are shown as a state tile: the formatted state, "for 1h 24m"
 since the last change, and a state timeline over the window (`graph: none` hides the timeline).
 
+### Language and time
+
+The card follows the current user's Home Assistant frontend language, not the server language.
+Entity states come from `hass.formatEntityState()` when available. Card-owned labels have English
+and Simplified Chinese translations; other languages fall back to English for those labels only.
+User-provided titles, names, and secondary labels are not translated.
+
+Elapsed times and history windows use `Intl.DurationFormat`, with a locale-aware unit/list fallback
+for older browsers. For example, the same state duration is `for 18h 7m` in English and
+`已持续 18小时7分钟` in Simplified Chinese. Tooltips respect the user's 12/24-hour and local/server
+time-zone preferences. Changing frontend language updates the card without reloading the page.
+
+All enabled climate modes (`auto`, `cool`, `heat`, `heat_cool`, `dry`, `fan_only`) use the active
+accent in both the current state and the history timeline. `off`, `unknown`, and `unavailable` do not.
+
 ## Examples
 
 **Four-up climate and energy strip**
@@ -190,6 +205,21 @@ for example `glasshouse-surface`, `glasshouse-radius`, `glasshouse-text-2`, `gla
 including spikes, a sine, a flat series and unavailable gaps). Open it in a browser, or use `test/shoot.sh` for
 headless screenshots (`?w=390` for phone width, `?preview=1` for the README image). `test/gen-mdi.js` builds an
 optional icon subset from `@mdi/js` installed in a scratch directory.
+
+Run the dependency-free regression tests with Node.js 22 or later:
+
+```sh
+node --test test/localisation.test.cjs
+```
+
+For a Simplified Chinese render, open `test/harness.html?w=390&lang=zh-Hans`. The tests cover
+language changes, English fallbacks, missing duration APIs, Home Assistant state translations,
+time preferences, and climate active-state colours. When adding card-owned text, add a complete
+message to `MESSAGES` and use placeholders rather than concatenating translated fragments.
+
+`test/localisation.html` runs browser assertions against synthetic states and lets you switch
+between English and Simplified Chinese without changing entities. Its results are shown on the
+page and exposed as `window.__results` for a headless browser. It does not connect to Home Assistant.
 
 ## Licence
 

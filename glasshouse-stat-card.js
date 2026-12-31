@@ -26,6 +26,9 @@
     'cleaning', 'washing', 'drying', 'jammed', 'pending', 'arming',
     'connected', 'online', // enum sensors for network devices (e.g. a UniFi gateway's state)
   ];
+  const CLIMATE_ACTIVE_STATES = ['auto', 'heat', 'cool', 'heat_cool', 'dry', 'fan_only'];
+  const isActiveState = (entityId, state) => entityId.startsWith('climate.')
+    ? CLIMATE_ACTIVE_STATES.includes(state) : ACTIVE_STATES.includes(state);
   const BINARY_LABELS = {
     door: ['Closed', 'Open'], window: ['Closed', 'Open'], opening: ['Closed', 'Open'],
     garage_door: ['Closed', 'Open'], motion: ['Clear', 'Detected'], occupancy: ['Clear', 'Detected'],
@@ -53,15 +56,40 @@
     return Number.isFinite(n) ? n : null;
   };
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-  const windowLabel = (h) => (h > 48 && h % 24 === 0 ? `${h / 24}d` : `${+h.toFixed(2)}h`);
-  const durationLabel = (ms) => {
-    const m = Math.max(0, Math.floor(ms / 60000));
-    if (m < 1) return 'just now';
-    if (m < 60) return `${m}m`;
-    const h = Math.floor(m / 60);
-    if (h < 24) return `${h}h ${m % 60}m`;
-    const d = Math.floor(h / 24);
-    return `${d}d ${h % 24}h`;
+  // Card-owned messages only. Entity states are translated by Home Assistant.
+  const MESSAGES = {
+    en: {
+      elapsed: 'for {duration}',
+      just_now: 'just now',
+      time_ago: '{duration} ago',
+      now: 'now',
+      last_duration: 'Last {duration}',
+      trend_up: 'up {change} vs {duration} ago',
+      trend_down: 'down {change} vs {duration} ago',
+      trend_unchanged: 'unchanged {change} vs {duration} ago',
+      minimum: 'Lo',
+      maximum: 'Hi',
+      entity_not_found: 'Entity not found',
+    },
+    'zh-Hans': {
+      elapsed: '已持续 {duration}',
+      just_now: '刚刚',
+      time_ago: '{duration}前',
+      now: '现在',
+      last_duration: '过去 {duration}',
+      trend_up: '较{duration}前上升 {change}',
+      trend_down: '较{duration}前下降 {change}',
+      trend_unchanged: '较{duration}前无变化（{change}）',
+      minimum: '最低',
+      maximum: '最高',
+      entity_not_found: '未找到实体',
+    },
+  };
+  const messageLanguage = (language) => {
+    const tag = String(language).replace(/_/g, '-').toLowerCase();
+    // Do not substitute Simplified Chinese for an explicit Traditional Chinese locale.
+    if (/^zh-(hant|tw|hk|mo)(-|$)/.test(tag)) return 'en';
+    return /^(zh|zh-(hans|cn|sg)(-.*)?)$/.test(tag) ? 'zh-Hans' : 'en';
   };
   const normAction = (a, path, def) => {
     if (a == null) return { action: def };
@@ -285,6 +313,8 @@ button.tile { cursor: pointer; }
 /* since: inline — "Clear  for 9h 51m" on the value line */
 .value .since { margin-left: 6px; font-size: 13px; font-weight: 500; color: var(--gh-text-2); flex: none; }
 .value .since .k { color: var(--gh-text-3); margin-right: 4px; }
+.value.text { flex-wrap: wrap; }
+.value .since { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .single .value.text .num { font-size: clamp(24px, 10cqi, 30px); }
 
 .sec {
@@ -295,6 +325,7 @@ button.tile { cursor: pointer; }
 }
 .sec .k { color: var(--gh-text-3); margin-right: 4px; }
 .sec.warn { color: var(--gh-warn); }
+.sec.elapsed { white-space: normal; overflow-wrap: anywhere; }
 
 .graph {
   position: relative;
@@ -531,9 +562,14 @@ button.tile { cursor: pointer; }
 
     set hass(hass) {
       const first = !this._hass;
+      const previous = this._hass;
       this._hass = hass;
+      const localeKey = JSON.stringify([this._lang(), hass.language, hass.locale, hass.config && hass.config.time_zone]);
+      const localeChanged = localeKey !== this._localeKey
+        || !!previous && (previous.localize !== hass.localize || previous.formatEntityState !== hass.formatEntityState);
+      this._localeKey = localeKey;
       if (!this._config) return;
-      let changed = first || !this._built;
+      let changed = first || !this._built || localeChanged;
       const watched = this._watched();
       for (const id of watched) {
         const st = hass.states[id];
@@ -667,7 +703,62 @@ button.tile { cursor: pointer; }
     // ---------- formatting ----------
     _lang() {
       const h = this._hass;
-      return (h && ((h.locale && h.locale.language) || h.language)) || navigator.language || 'en';
+      return String((h && ((h.locale && h.locale.language) || h.language)) || navigator.language || 'en').replace(/_/g, '-');
+    }
+
+    _t(key, values = {}) {
+      const messages = MESSAGES[messageLanguage(this._lang())];
+      return (messages[key] ?? MESSAGES.en[key]).replace(/\{(\w+)\}/g, (match, name) => (
+        Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match
+      ));
+    }
+
+    _intl(type, options) {
+      this._intlCache = this._intlCache || new Map();
+      const key = JSON.stringify([this._lang(), type, options]);
+      if (!this._intlCache.has(key)) {
+        let formatter = null;
+        if (typeof Intl[type] === 'function') {
+          try { formatter = new Intl[type](this._lang(), options); } catch (_) {
+            try { formatter = new Intl[type]('en', options); } catch (_) { /* unsupported API or options */ }
+          }
+        }
+        this._intlCache.set(key, formatter);
+      }
+      return this._intlCache.get(key);
+    }
+
+    _unit(value, unit) {
+      const formatter = this._intl('NumberFormat', { style: 'unit', unit, unitDisplay: 'narrow', maximumFractionDigits: 2 });
+      return formatter ? formatter.format(value) : `${value} ${unit}`;
+    }
+
+    _durationUnits(units) {
+      if (Object.values(units).every((value) => value === 0)) return this._unit(0, 'minute');
+      const formatter = this._intl('DurationFormat', { style: 'narrow' });
+      if (formatter) return formatter.format(units);
+      // Intl.DurationFormat is absent on older wall tablets. Keep their unit labels localised too.
+      const parts = Object.entries(units).filter(([, value]) => value !== 0)
+        .map(([unit, value]) => this._unit(value, unit.slice(0, -1)));
+      if (!parts.length) parts.push(this._unit(0, 'minute'));
+      const list = this._intl('ListFormat', { style: 'narrow', type: 'unit' });
+      return list ? list.format(parts) : parts.join(' ');
+    }
+
+    _windowLabel() {
+      const h = this._config.hours;
+      if (h > 48 && h % 24 === 0) return this._durationUnits({ days: h / 24 });
+      return Number.isInteger(h) ? this._durationUnits({ hours: h }) : this._unit(+h.toFixed(2), 'hour');
+    }
+
+    _elapsed(ms) {
+      const minutes = Math.max(0, Math.floor(ms / 60000));
+      if (!Number.isFinite(minutes)) return '—';
+      if (minutes < 1) return this._t('just_now');
+      const hours = Math.floor(minutes / 60);
+      const units = hours >= 24 ? { days: Math.floor(hours / 24), hours: hours % 24 }
+        : hours ? { hours, minutes: minutes % 60 } : { minutes };
+      return this._t('elapsed', { duration: this._durationUnits(units) });
     }
 
     _nf(d) {
@@ -709,9 +800,24 @@ button.tile { cursor: pointer; }
       if (!st) return '—';
       const h = this._hass;
       if (h && typeof h.formatEntityState === 'function') {
-        try { return h.formatEntityState(st); } catch (e) { /* fall through */ }
+        try {
+          const text = h.formatEntityState(st);
+          if (text) return text;
+        } catch (e) { /* fall through */ }
       }
       const domain = st.entity_id.split('.')[0];
+      if (h && typeof h.localize === 'function') {
+        const keys = BAD_STATES.includes(st.state) ? [`state.default.${st.state}`] : [
+          ...(st.attributes.device_class ? [`component.${domain}.entity_component.${st.attributes.device_class}.state.${st.state}`] : []),
+          `component.${domain}.entity_component._.state.${st.state}`,
+        ];
+        for (const key of keys) {
+          try {
+            const text = h.localize(key);
+            if (text && text !== key) return text;
+          } catch (_) { /* translation not loaded; keep the standalone fallback */ }
+        }
+      }
       if (domain === 'binary_sensor' && (st.state === 'on' || st.state === 'off')) {
         const pair = BINARY_LABELS[st.attributes.device_class] || ['Off', 'On'];
         return pair[st.state === 'on' ? 1 : 0];
@@ -729,7 +835,16 @@ button.tile { cursor: pointer; }
       const opts = this._config.hours > 36
         ? { weekday: 'short', hour: 'numeric', minute: '2-digit' }
         : { hour: 'numeric', minute: '2-digit' };
-      try { return new Date(t).toLocaleTimeString(this._lang(), opts); } catch (e) { return new Date(t).toLocaleTimeString(); }
+      const locale = this._hass && this._hass.locale;
+      if (locale && locale.time_format === 'system') {
+        const system12 = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12;
+        opts.hourCycle = system12 ? 'h12' : 'h23';
+      } else if (locale && ['12', '24'].includes(locale.time_format)) {
+        opts.hourCycle = locale.time_format === '12' ? 'h12' : 'h23';
+      }
+      if (locale && locale.time_zone === 'server' && this._hass.config) opts.timeZone = this._hass.config.time_zone;
+      const formatter = this._intl('DateTimeFormat', opts);
+      return formatter ? formatter.format(new Date(t)) : new Date(t).toLocaleTimeString();
     }
 
     // ---------- model ----------
@@ -808,7 +923,7 @@ button.tile { cursor: pointer; }
         m.alerting = !!(th && th.token === 'alert' && !unavail);
       } else {
         m.text = missing ? '—' : (unavail ? this._stateText(st) : this._stateText(st));
-        m.active = !!(st && ACTIVE_STATES.includes(st.state));
+        m.active = !!(st && isActiveState(stat.entity, st.state));
         if (samples) {
           const segs = [];
           let held = null;
@@ -830,7 +945,7 @@ button.tile { cursor: pointer; }
       const root = this.shadowRoot;
       root.innerHTML = `<style>${CSS}</style>
         <ha-card class="${single ? 'single' : 'multi'}${cfg.compact ? ' compact' : ''}">
-          ${cfg.title ? `<div class="head"><span class="label">${esc(cfg.title)}</span><span class="label win">${windowLabel(cfg.hours)}</span></div>` : ''}
+          ${cfg.title ? `<div class="head"><span class="label">${esc(cfg.title)}</span><span class="label win">${esc(this._windowLabel())}</span></div>` : ''}
           <div class="grid"></div>
         </ha-card>`;
       this._card = root.querySelector('ha-card');
@@ -901,6 +1016,8 @@ button.tile { cursor: pointer; }
       if (!this._built || !this._hass) return;
       const cfg = this._config;
       const single = cfg.stats.length === 1;
+      const windowLabel = this.shadowRoot.querySelector('.win');
+      if (windowLabel) windowLabel.textContent = this._windowLabel();
       this._view = [];
       let cardAlert = false;
       cfg.stats.forEach((stat, i) => {
@@ -950,12 +1067,13 @@ button.tile { cursor: pointer; }
       }
       const arrow = flat ? '' : `<span class="ar">${up ? '▲' : '▼'}</span>`;
       const dir = flat ? 'unchanged' : (up ? 'up' : 'down');
-      return `<span class="trend" style="--tc:${color}" title="${dir} ${text} vs ${windowLabel(this._config.hours)} ago">${arrow}${text}</span>`;
+      const title = this._t(`trend_${dir}`, { change: text, duration: this._windowLabel() });
+      return `<span class="trend" style="--tc:${color}" title="${esc(title)}">${arrow}${text}</span>`;
     }
 
     _secondaryHTML(m) {
       const s = m.stat;
-      if (m.missing) return '<div class="sec warn">Entity not found</div>';
+      if (m.missing) return `<div class="sec warn">${esc(this._t('entity_not_found'))}</div>`;
       if (s.secondary) {
         const st2 = this._hass.states[s.secondary];
         let v;
@@ -967,7 +1085,7 @@ button.tile { cursor: pointer; }
       }
       if (!m.numeric && m.st && !m.unavail) {
         const since = Date.parse(m.st.last_changed);
-        if (Number.isFinite(since)) return `<div class="sec"><span class="k">for</span>${durationLabel(Date.now() - since)}</div>`;
+        if (Number.isFinite(since)) return `<div class="sec elapsed">${esc(this._elapsed(Date.now() - since))}</div>`;
       }
       return '';
     }
@@ -992,7 +1110,7 @@ button.tile { cursor: pointer; }
       }
       const showExt = (s.extrema ?? (single && s.graph === 'line')) && m.lo && m.hi && graph;
       const foot = showExt
-        ? `<div class="foot"><span>${windowLabel(this._config.hours)}</span><span class="rng">Lo <b>${this._fmt(m.lo.v, s, m.dec)}</b> · Hi <b>${this._fmt(m.hi.v, s, m.dec)}</b></span></div>`
+        ? `<div class="foot"><span>${esc(this._windowLabel())}</span><span class="rng">${esc(this._t('minimum'))} <b>${this._fmt(m.lo.v, s, m.dec)}</b> · ${esc(this._t('maximum'))} <b>${this._fmt(m.hi.v, s, m.dec)}</b></span></div>`
         : '';
       return head + value + this._secondaryHTML(m) + graph + foot;
     }
@@ -1090,7 +1208,7 @@ button.tile { cursor: pointer; }
       const vstyle = lit ? ` style="${acc}--vc:var(--acc)"` : '';
       const sinceMs = m.st && !m.unavail && !m.stat.secondary ? Date.parse(m.st.last_changed) : NaN;
       const inline = m.stat.since === 'inline' && Number.isFinite(sinceMs);
-      const after = inline ? `<span class="since"><span class="k">for</span>${durationLabel(Date.now() - sinceMs)}</span>` : '';
+      const after = inline ? `<span class="since">${esc(this._elapsed(Date.now() - sinceMs))}</span>` : '';
       let value = `<div class="value text"${vstyle}><span class="num">${esc(m.text)}</span>${after}</div>`;
       if (m.stat.namePos === 'below') {
         // state beside the icon, the full name on its own line under it
@@ -1110,7 +1228,7 @@ button.tile { cursor: pointer; }
           const w = Math.max(0, t1 - sg.t);
           let c;
           if (BAD_STATES.includes(sg.s)) c = 'na';
-          else if (ACTIVE_STATES.includes(sg.s)) c = 'on';
+          else if (isActiveState(m.stat.entity, sg.s)) c = 'on';
           else if (['off', 'closed', 'not_home', 'idle', 'locked', 'standby', 'paused', 'clear', 'disarmed', 'dry', 'docked'].includes(sg.s)) c = 'off';
           else {
             let di = distinct.indexOf(sg.s);
@@ -1122,8 +1240,8 @@ button.tile { cursor: pointer; }
         });
         const cells = parts.filter((p) => p.w > 0)
           .map((p) => `<i class="${p.c}" style="width:${((p.w / span) * 100).toFixed(3)}%"></i>`).join('');
-        tl = `<div class="graph tl" title="Last ${windowLabel(this._config.hours)}"><div class="timeline">${cells}</div></div>
-          <div class="foot"><span>${windowLabel(this._config.hours)} ago</span><span>now</span></div>`;
+        tl = `<div class="graph tl" title="${esc(this._t('last_duration', { duration: this._windowLabel() }))}"><div class="timeline">${cells}</div></div>
+          <div class="foot"><span>${esc(this._t('time_ago', { duration: this._windowLabel() }))}</span><span>${esc(this._t('now'))}</span></div>`;
       }
       return head + value + (inline ? '' : this._secondaryHTML(m)) + tl;
     }
