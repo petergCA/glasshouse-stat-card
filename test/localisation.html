@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Localisation regression</title>
+  <style>
+    body { margin: 0; padding: 16px; background: #0b0e13; color: #e9eef6; font-family: sans-serif; }
+    main { max-width: 800px; margin: auto; display: grid; gap: 16px; }
+    button { padding: 10px; }
+    output { white-space: pre-wrap; }
+  </style>
+  <script src="../glasshouse-stat-card.js"></script>
+</head>
+<body>
+  <main>
+    <div><button id="english">English</button> <button id="chinese">简体中文</button></div>
+    <glasshouse-stat-card id="states"></glasshouse-stat-card>
+    <glasshouse-stat-card id="inline"></glasshouse-stat-card>
+    <glasshouse-stat-card id="missing"></glasshouse-stat-card>
+    <output id="results"></output>
+  </main>
+  <script>
+    customElements.define('ha-card', class extends HTMLElement {});
+    customElements.define('ha-icon', class extends HTMLElement {});
+    customElements.define('ha-state-icon', class extends HTMLElement {});
+    const now = Date.now();
+    const states = Object.fromEntries([
+      ['lock.front', 'locked', '入户门'],
+      ['climate.auto', 'auto', '自动'],
+      ['climate.dry', 'dry', '除湿'],
+      ['climate.fan', 'fan_only', '送风'],
+      ['climate.off', 'off', '关闭'],
+      ['binary_sensor.water', 'off', '水浸'],
+    ].map(([entity_id, state, friendly_name]) => [entity_id, {
+      entity_id, state, attributes: { friendly_name },
+      last_changed: new Date(now - (18 * 60 + 7) * 60000).toISOString(),
+    }]));
+    const cards = [...document.querySelectorAll('glasshouse-stat-card')];
+    cards[0].setConfig({
+      title: '状态', columns: 3, min_tile_width: 80, compact: true,
+      stats: Object.keys(states).map((entity) => ({ entity, graph: 'line' })),
+    });
+    cards[1].setConfig({ entity: 'lock.front', since: 'inline', graph: 'none' });
+    cards[2].setConfig({ entity: 'sensor.missing', graph: 'none' });
+    cards[0]._config.stats.forEach((s) => cards[0]._series.set(s.entity, [
+      { t: now - 24 * 3600000, s: states[s.entity].state },
+    ]));
+    // Never call Home Assistant: reuse the exact same synthetic entities when language changes.
+    function select(language) {
+      const labels = language === 'zh-Hans'
+        ? { locked: '已锁定', auto: '自动', dry: '除湿', fan_only: '送风', off: '关闭' }
+        : { locked: 'Locked', auto: 'Auto', dry: 'Dry', fan_only: 'Fan only', off: 'Off' };
+      const hass = {
+        states, language, locale: { language, time_format: '24' },
+        formatEntityState: (st) => labels[st.state] || st.state,
+      };
+      cards.forEach((card) => { card.hass = hass; });
+      document.documentElement.lang = language;
+    }
+    document.querySelector('#english').onclick = () => select('en-GB');
+    document.querySelector('#chinese').onclick = () => select('zh-Hans');
+    const results = [];
+    const check = (name, pass) => results.push({ name, pass: !!pass });
+    select('en-GB');
+    check('English duration', cards[0].shadowRoot.textContent.includes('for 18h 7m'));
+    select('zh-Hans');
+    check('Chinese duration after language change', cards[0].shadowRoot.textContent.includes('已持续 18小时7分钟'));
+    check('Chinese window after language change', cards[0].shadowRoot.querySelector('.win').textContent === '24小时');
+    check('Chinese inline duration', cards[1].shadowRoot.querySelector('.since').textContent === '已持续 18小时7分钟');
+    check('Chinese missing entity', cards[2].shadowRoot.querySelector('.sec').textContent === '未找到实体');
+    check('No English duration fragments', !/\bfor\b|\bago\b|\bnow\b/.test(cards[0].shadowRoot.querySelector('ha-card').textContent));
+    check('All enabled climate modes highlighted', ['climate.auto', 'climate.dry', 'climate.fan'].every((id) => {
+      const i = cards[0]._config.stats.findIndex((s) => s.entity === id);
+      return cards[0]._tiles[i].querySelector('.chip.on') && cards[0]._tiles[i].querySelector('.timeline .on');
+    }));
+    check('Off remains muted', !cards[0]._tiles[4].querySelector('.chip.on'));
+    select('en-GB');
+    check('Language switches back without recreating entities', cards[0].shadowRoot.querySelector('.sec').textContent === 'for 18h 7m');
+    select('zh-Hans');
+    window.__results = results;
+    document.querySelector('#results').textContent = results.map((r) => `${r.pass ? 'PASS' : 'FAIL'} ${r.name}`).join('\n');
+    document.title = results.every((r) => r.pass) ? 'PASS localisation' : 'FAIL localisation';
+  </script>
+</body>
+</html>
